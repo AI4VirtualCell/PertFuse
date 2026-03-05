@@ -23,7 +23,7 @@ Install [PyG](https://pytorch-geometric.readthedocs.io/en/latest/notes/installat
 
 `data_path`: Base directory for perturbation datasets
 
-`model_path`: Pretrained model directory containing model.pt
+`model_path`: Pretrained model directory 
 
 `pert_file`:CSV file specifying perturbation pairs with columns: gene1,gene2
 
