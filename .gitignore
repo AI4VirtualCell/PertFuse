@@ -223,3 +223,6 @@ __marimo__/
 *.pt
 *.zip
 
+
+# Local revision run outputs
+/runs/

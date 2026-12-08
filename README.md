@@ -1,53 +1,85 @@
-# A Multi-modal LLM-Knowledge Fusion Framework for Predicting Single-cell Genetic Perturbation Effects
-**scPert**, a multi-modal transformer framework that integrates large language model embeddings with structured biological knowledge to predict single-cell transcriptomic responses to genetic perturbations. Through hierarchical fusion of knowledge graph representations, contextual embeddings from foundation models, and gene-specific encodings, scPert achieves significant performance improvements in both single-gene and combinatorial perturbations over existing methods. In cancer-relevant applications, scPert demonstrates the capability to reveal p53 pathway dynamics and immune checkpoint regulatory mechanisms. Systematic evaluation on 42 cancer dependency genes demonstrates scPert's ability to identify critical potential therapeutic targets. Our framework establishes a powerful computational foundation for virtual cell construction and accelerates drug target discovery.
+# PertFuse (formerly scPert)
 
-![scPert Model](./img/ModelArchitecture.png)
+PertFuse predicts single-cell responses to genetic perturbations by combining
+expression with scGPT representations and Hetionet knowledge graph embeddings.
+The repository and model are now named **PertFuse**. The former repository
+address was `AI4VirtualCell/scPert`.
 
-## Installation
-Install [PyG](https://pytorch-geometric.readthedocs.io/en/latest/notes/installation.html), and then do `pip install scpert`
-## Requirement
-- anndata==0.9.2
-- scanpy==1.9.8
-- torch==2.3.0
-- torch-geometric==2.6.1
-- scvi-tools==0.20.3
-- pandas==2.0.3
-- numpy==1.24.4
-- scipy==1.10.1
-- cell-gears==0.0.2
-- nvidia-cublas-cu12==12.1.3.1
-- nvidia-cudnn-cu12==8.9.2.26
-- flash_attn==0.2.8
-## Usage
-`embedding_dir`: Directory containing gene embedding files (.npy)
+![PertFuse model architecture](./img/ModelArchitecture.png)
 
-`data_path`: Base directory for perturbation datasets
+## Current revision code
 
-`model_path`: Pretrained model directory 
+The `gears/` directory contains the current source copied from the A100 revision
+training environment on 8 December 2026. PertFuse uses `gears.scgears.scGEARS`,
+`gears/scmodel.py`, and `gears/scutils.py`. The internal class/package names are
+retained for checkpoint compatibility. `gears.GEARS` is the separate GEARS model.
 
-`pert_file`:CSV file specifying perturbation pairs with columns: gene1,gene2
+The older `models/`, `scripts/train.py`, and `scripts/infer.py` remain available
+for historical use; they are not the current revision training entry point.
+See [the original usage notes](docs/legacy-scPert-README.md).
 
-You can train scPert on your perturbation dataset simply running the Python script:
+## Environment
+
+The revision runs used Python 3.10.20, PyTorch 2.0.0 with CUDA 11.7, and
+PyTorch Geometric 2.5.1. In a separate environment, install the PyTorch build
+appropriate for your system, then run:
+
+```bash
+pip install -r requirements-revision.txt
 ```
-python ./scripts/train.py
-```
-You can use scPert to predict single gene or gene pairs perturbations by running the scripts:
 
-``` 
-python ./scripts/infer.py
-```
-Using API Interface:
-```
-from scpert import predict,train，ProcePertdata，scpert
+Use this source checkout for the revision model. The historical `pip install
+scpert` instructions do not establish that the installed package matches this
+revision. The original `environment.yml` and `requirements.txt` describe the
+older release and are retained unchanged.
 
-pertData = ProcePertdata(data_path)
-pertData.load(DataName = 'norman')
+## Training
 
-# training
-train(data_path, DataName, model_save_path, embedding_path)
+Run from the repository root:
 
-# predict
-predict(model_path, data_path, pert_file_path, model_name='norman', device='auto',embedding_path, output_dir='./results')
+```bash
+python scripts/train_pertfuse.py \
+  --data-dir /path/to/prepared/gears_data \
+  --dataset norman_scperturbench_official_hvg5000 \
+  --gene-embeddings /path/to/aligned/gene_embeddings.npy \
+  --kge /path/to/gene_2_kge_comgcn_final_common.npz \
+  --pert-embeddings /path/to/gene_embeddingss_full_common.npz \
+  --go /path/to/go_essential_all.csv \
+  --output runs/norman_split1 \
+  --split-seed 1 --device cuda:0
 ```
-## Cite Us
-This work is currently under peer review.
+
+Supply prepared data under `<data-dir>/<dataset>/`, including
+`perturb_processed.h5ad` and the matching preprocessing/graph/split assets.
+The data root must contain `gene2go_all.pkl`, or the loader downloads it from
+its configured Dataverse source. Dataset downloads are disabled in this
+revision loader. The gene embedding rows must match the processed gene order;
+legacy embeddings must not be substituted without checking their alignment.
+
+The four revision datasets are Norman, Adamson, Replogle K562 essential, and
+Replogle RPE1 essential. Each needs its own prepared data and aligned gene
+embedding file. `--dataset` is the actual prepared directory name, not a
+fixed alias.
+
+Defaults reproduce the full-model run settings: 20 epochs, batch size 32,
+hidden size 64, simulation split with training-gene fraction 0.75, and
+learning-rate argument 0.001. Use `--split-seed 1`, `2`, or `3` for the three
+split identifiers; these are not three independently varied model RNG seeds.
+The script writes `run_config.json`, loss diagnostics, and
+`checkpoint/{config.pkl,model.pt}` to a new output directory.
+
+## Reproduction notes
+
+Read [revision implementation notes](docs/revision-implementation.md) before
+interpreting the training configuration or built-in metric output. This code
+update includes no new benchmark results or claims of numerical rerun parity.
+Prepared datasets, external representations, and trained checkpoints are
+separate assets and are not added by this update.
+
+## Attribution and citation
+
+The data pipeline and supporting components build on
+[GEARS](https://github.com/snap-stanford/GEARS); external representations use
+[scGPT](https://github.com/bowang-lab/scGPT) and
+[Hetionet](https://het.io/). Please cite the relevant upstream work when using
+these components. The PertFuse manuscript is under revision.
