@@ -132,6 +132,10 @@ def get_dropout_non_zero_genes(adata):
     return adata
 
 
+# Fraction of perturbation genes selected before validation in scPerturBench.
+TRAIN_GENE_SET_SIZE = 0.8
+
+
 class DataSplitter():
     """
     Class for handling data splitting. This class is able to generate new
@@ -144,7 +148,7 @@ class DataSplitter():
 
     def split_data(self, test_size=0.1, test_pert_genes=None,
                    test_perts=None, split_name='split', seed=None, val_size = 0.1,
-                   train_gene_set_size = 0.75, combo_seen2_train_frac = 0.75, only_test_set_perts = False):
+                   train_gene_set_size = TRAIN_GENE_SET_SIZE, combo_seen2_train_frac = 0.75, only_test_set_perts = False):
         """
         Split dataset and adds split as a column to the dataframe
         Note: split categories are train, val, test
@@ -197,7 +201,7 @@ class DataSplitter():
         else:
             return self.adata
     
-    def get_simulation_split_single(self, pert_list, train_gene_set_size = 0.85, seed = 1, test_set_perts = None, only_test_set_perts = False):
+    def get_simulation_split_single(self, pert_list, train_gene_set_size = TRAIN_GENE_SET_SIZE, seed = 1, test_set_perts = None, only_test_set_perts = False):
         unique_pert_genes = self.get_genes_from_perts(pert_list)
         
         pert_train = []
@@ -228,7 +232,7 @@ class DataSplitter():
         
         return pert_single_train, unseen_single, {'unseen_single': unseen_single}
     
-    def get_simulation_split(self, pert_list, train_gene_set_size = 0.85, combo_seen2_train_frac = 0.85, seed = 1, test_set_perts = None, only_test_set_perts = False):
+    def get_simulation_split(self, pert_list, train_gene_set_size = TRAIN_GENE_SET_SIZE, combo_seen2_train_frac = 0.85, seed = 1, test_set_perts = None, only_test_set_perts = False):
         
         unique_pert_genes = self.get_genes_from_perts(pert_list)
         

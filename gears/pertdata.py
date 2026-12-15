@@ -10,7 +10,7 @@ import warnings
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
 
-from .data_utils import get_DE_genes, get_dropout_non_zero_genes, DataSplitter
+from .data_utils import get_DE_genes, get_dropout_non_zero_genes, DataSplitter, TRAIN_GENE_SET_SIZE
 from .utils import print_sys, zip_data_download_wrapper, dataverse_download,\
                   filter_pert_in_go, get_genes_from_perts, tar_data_download_wrapper
 
@@ -46,8 +46,8 @@ class PertData:
         Seed for splitting
     subgroup: str
         Subgroup for splitting
-    train_gene_set_size: int
-        Number of genes to use for training
+    train_gene_set_size: float
+        Training-gene fraction before validation
 
     """
     
@@ -270,7 +270,7 @@ class PertData:
         
     def prepare_split(self, split = 'simulation', 
                       seed = 1, 
-                      train_gene_set_size = 0.75,
+                      train_gene_set_size = TRAIN_GENE_SET_SIZE,
                       combo_seen2_train_frac = 0.75,
                       combo_single_split_test_set_fraction = 0.1,
                       test_perts = None,
