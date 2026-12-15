@@ -9,16 +9,16 @@ numbers to this implementation. The older demo under `models/` is unchanged.
 
 ## Check the split first
 
-| `--split-protocol` | Training-gene fraction | Intended use |
-| --- | ---: | --- |
-| `manuscript` (default) | 0.75 | Methods 4.5 and Note S1 |
-| `scperturbench` | 0.80 | [Public GEARS driver](https://github.com/bm2-lab/scPerturBench/blob/63fd9b95071b894c4f39c8f7eb2bd42ca9a70a77/Perturbation_generalization/Genetic/myGears.py#L15-L21) |
+PertFuse uses `train_gene_set_size=0.8` for every run, following the
+[scPerturBench GEARS driver](https://github.com/bm2-lab/scPerturBench/blob/63fd9b95071b894c4f39c8f7eb2bd42ca9a70a77/Perturbation_generalization/Genetic/myGears.py#L15-L21).
+The simulation selects 80% of perturbation genes before setting aside
+validation conditions. The separate `combo_seen2_train_frac=0.75` controls
+how many combinations of two seen genes are retained. Seeds 1, 2 and 3
+identify data splits. Use a separate output directory for each seed.
 
-The simulation first selects training genes, then reserves validation
-conditions within the training pool. The fraction applies to genes before
-validation. The fraction for retaining combinations with both genes seen
-remains 0.75. Seeds 1, 2 and 3 identify data splits. Keep outputs from
-different protocols and seeds in separate directories.
+The earlier manuscript and training entry point specified 0.75 for the
+training-gene fraction. Results from those splits require fresh training
+and evaluation on the 0.8 partition before a direct benchmark comparison.
 
 To check a public comparison before allocating a GPU, run these commands
 from the source checkout with the prepared dataset and the corresponding
@@ -28,7 +28,7 @@ from the source checkout with the prepared dataset and the corresponding
 python scripts/train_pertfuse.py \
   --data-dir /path/to/prepared/gears_data \
   --dataset norman_scperturbench_official_hvg5000 \
-  --split-protocol scperturbench --split-seed 1 --split-only \
+  --split-seed 1 --split-only \
   --output runs/norman_public_check1
 
 python scripts/check_benchmark_split.py \
@@ -48,8 +48,7 @@ prepared dataset with `scripts.train_pertfuse.split_manifest(data)`.
 The CSV check compares held-out perturbation IDs for all available methods
 with Top-100 MSE rows, including Norman combinations. It cannot establish
 train/validation assignments, cell identity, gene order or preprocessing.
-Using the same seed alone is insufficient. A 0.75 run must be compared to
-baselines run on that same 0.75 partition.
+Using the same seed alone is insufficient.
 
 ## Model and objective
 
