@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from gears.pertdata import PertData
-from scripts.train_pertfuse import SPLIT_FRACTIONS, check_reference, split_manifest
+from scripts.train_pertfuse import check_reference, split_manifest
 
 
 class ManifestTest(unittest.TestCase):
@@ -20,15 +20,22 @@ class ManifestTest(unittest.TestCase):
             var=pd.DataFrame({"gene_name": ["X", "Y"]}),
         )
 
-    def test_fresh_and_cached_splits_are_distinct_across_protocols(self):
-        runs = []
-        for protocol in ("manuscript", "scperturbench", "manuscript"):
-            self.data.prepare_split(seed=1, train_gene_set_size=SPLIT_FRACTIONS[protocol])
-            runs.append(split_manifest(self.data))
-        self.assertEqual([len(x["conditions"]["test"]) for x in runs], [10, 8, 10])
-        check_reference(runs[0], runs[2])
+    def test_fresh_and_cached_splits_use_eighty_percent(self):
+        self.data.prepare_split(seed=1)
+        fresh = split_manifest(self.data)
+        self.assertEqual(fresh["train_gene_set_size"], 0.8)
+        self.assertEqual(len(fresh["conditions"]["test"]), 8)
+        self.data.prepare_split(seed=1)
+        check_reference(split_manifest(self.data), fresh)
+
+    def test_old_cache_cannot_replace_the_benchmark_split(self):
+        self.data.prepare_split(seed=1, train_gene_set_size=0.75)
+        old = split_manifest(self.data)
+        self.data.prepare_split(seed=1)
+        current = split_manifest(self.data)
+        self.assertEqual(len(current["conditions"]["test"]), 8)
         with self.assertRaisesRegex(ValueError, "conditions"):
-            check_reference(runs[0], runs[1])
+            check_reference(current, old)
 
     def test_mismatched_cells_genes_and_leakage(self):
         self.data.prepare_split(seed=1)
