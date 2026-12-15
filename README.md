@@ -9,8 +9,12 @@ address was `AI4VirtualCell/scPert`.
 
 ## Current revision code
 
-The `gears/` directory contains the current source copied from the A100 revision
-training environment on 8 December 2026. PertFuse uses `gears.scgears.scGEARS`,
+The current implementation updates the [December source snapshot](https://github.com/AI4VirtualCell/PertFuse/tree/432e94e789dd511bbc4920dd15f9fadadb49d877).
+It uses full-context attention, a differentiable direction penalty, and signed
+PCC-Δ. These changes affect predictions and scores. Historical checkpoints
+and reported benchmark values require separate validation.
+
+PertFuse uses `gears.scgears.scGEARS`,
 `gears/scmodel.py`, and `gears/scutils.py`. The internal class/package names are
 retained for checkpoint compatibility. `gears.GEARS` is the separate GEARS model.
 
@@ -46,7 +50,7 @@ python scripts/train_pertfuse.py \
   --pert-embeddings /path/to/gene_embeddingss_full_common.npz \
   --go /path/to/go_essential_all.csv \
   --output runs/norman_split1 \
-  --split-seed 1 --device cuda:0
+  --split-protocol manuscript --split-seed 1 --device cuda:0
 ```
 
 Supply prepared data under `<data-dir>/<dataset>/`, including
@@ -61,12 +65,20 @@ Replogle RPE1 essential. Each needs its own prepared data and aligned gene
 embedding file. `--dataset` is the actual prepared directory name, not a
 fixed alias.
 
-Defaults reproduce the full-model run settings: 20 epochs, batch size 32,
+Default training settings are 20 epochs, batch size 32,
 hidden size 64, simulation split with training-gene fraction 0.75, and
 learning-rate argument 0.001. Use `--split-seed 1`, `2`, or `3` for the three
 split identifiers; these are not three independently varied model RNG seeds.
-The script writes `run_config.json`, loss diagnostics, and
+The script writes `run_config.json`, `split_manifest.json`, loss diagnostics,
+signed per-condition `losses/test_pcc_delta.csv`, and
 `checkpoint/{config.pkl,model.pt}` to a new output directory.
+
+**Benchmark comparisons.** The manuscript uses 0.75. The public scPerturBench
+GEARS driver uses 0.8. Use `--split-protocol scperturbench` for the latter
+and check the actual test conditions before comparing methods. For an exact
+comparison of prepared splits, pass `--reference-manifest` from the reference
+run. See [split checks and evaluation conventions](docs/revision-implementation.md)
+for commands, the two Epistasis definitions, and the scope of each check.
 
 ## Reproduction notes
 
