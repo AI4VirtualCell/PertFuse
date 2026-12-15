@@ -50,7 +50,7 @@ python scripts/train_pertfuse.py \
   --pert-embeddings /path/to/gene_embeddingss_full_common.npz \
   --go /path/to/go_essential_all.csv \
   --output runs/norman_split1 \
-  --split-protocol manuscript --split-seed 1 --device cuda:0
+  --split-seed 1 --device cuda:0
 ```
 
 Supply prepared data under `<data-dir>/<dataset>/`, including
@@ -66,18 +66,17 @@ embedding file. `--dataset` is the actual prepared directory name, not a
 fixed alias.
 
 Default training settings are 20 epochs, batch size 32,
-hidden size 64, simulation split with training-gene fraction 0.75, and
+hidden size 64, simulation split with training-gene fraction 0.8, and
 learning-rate argument 0.001. Use `--split-seed 1`, `2`, or `3` for the three
 split identifiers; these are not three independently varied model RNG seeds.
 The script writes `run_config.json`, `split_manifest.json`, loss diagnostics,
 signed per-condition `losses/test_pcc_delta.csv`, and
 `checkpoint/{config.pkl,model.pt}` to a new output directory.
 
-**Benchmark comparisons.** The manuscript uses 0.75. The public scPerturBench
-GEARS driver uses 0.8. Use `--split-protocol scperturbench` for the latter
-and check the actual test conditions before comparing methods. For an exact
-comparison of prepared splits, pass `--reference-manifest` from the reference
-run. See [split checks and evaluation conventions](docs/revision-implementation.md)
+**Benchmark comparisons.** The training entry point uses the scPerturBench
+training-gene fraction of 0.8 for all runs. Check the actual test conditions
+before comparing methods. Pass `--reference-manifest` from the reference run
+to compare prepared splits. See [split checks and evaluation conventions](docs/revision-implementation.md)
 for commands, the two Epistasis definitions, and the scope of each check.
 
 ## Reproduction notes
