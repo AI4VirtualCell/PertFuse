@@ -4,6 +4,7 @@ import torch
 import numpy as np
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 import logging
 
 logger = logging.getLogger(__name__)
@@ -38,15 +39,40 @@ class MLP(nn.Module):
     def forward(self, x):
         return self.network(x)
 
+def query_chunked_attention(q, k, v, chunk_size=256, key_padding_mask=None):
+    """Attention on [batch, heads, genes, dim], with complete K/V for every Q tile."""
+    mask = None
+    if key_padding_mask is not None:
+        if key_padding_mask.shape != (k.size(0), k.size(2)):
+            raise ValueError("key_padding_mask must have shape (batch, key length)")
+        # nn.MultiheadAttention uses True for padding. SDPA uses True for allowed keys.
+        mask = key_padding_mask[:, None, None, :]
+        if mask.dtype == torch.bool:
+            mask = ~mask
+
+    def attend(query, key, value):
+        return F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+
+    # The math backend otherwise retains every tile's softmax for backward.
+    recompute = torch.is_grad_enabled() and any(x.requires_grad for x in (q, k, v))
+    outputs = []
+    for query in q.split(chunk_size, dim=2):
+        if recompute:
+            out = checkpoint(attend, query, k, v, use_reentrant=False, preserve_rng_state=False)
+        else:
+            out = attend(query, k, v)
+        outputs.append(out)
+    return torch.cat(outputs, dim=2)
+
+
 class MemoryEfficientMultiheadAttention(nn.Module):
     def __init__(self, d_model, nhead, chunk_size=256):
         super().__init__()
-        # assert d_model % nhead == 0, 
+        if nhead <= 0 or d_model % nhead or chunk_size <= 0:
+            raise ValueError("Require positive chunk size and nhead dividing d_model")
         self.nhead = nhead
         self.d_k = d_model // nhead
         self.chunk_size = chunk_size
-        
-
         self.q_proj = nn.Linear(d_model, d_model)
         self.k_proj = nn.Linear(d_model, d_model)
         self.v_proj = nn.Linear(d_model, d_model)
@@ -56,31 +82,14 @@ class MemoryEfficientMultiheadAttention(nn.Module):
         return x.view(-1, batch_size, self.nhead, self.d_k).permute(1, 2, 0, 3)
 
     def forward(self, query, key, value, key_padding_mask=None):
-        # (seq, batch, d_model)
         batch_size = query.size(1)
-        
-
-        q = self.split_heads(self.q_proj(query), batch_size)  # (batch, nhead, seq, d_k)
+        q = self.split_heads(self.q_proj(query), batch_size)
         k = self.split_heads(self.k_proj(key), batch_size)
         v = self.split_heads(self.v_proj(value), batch_size)
-
-        # 分块计算
-        outputs = []
-        for i in range(0, query.size(0), self.chunk_size):
-            q_chunk = q[:, :, i:i+self.chunk_size, :]          # (batch, nhead, chunk, d_k)
-            k_chunk = k[:, :, i:i+self.chunk_size, :]         
-            v_chunk = v[:, :, i:i+self.chunk_size, :]        
-            
-
-            attn_scores = torch.matmul(q_chunk, k_chunk.transpose(-2, -1)) / (self.d_k ** 0.5)
-            attn_probs = torch.softmax(attn_scores, dim=-1)
-            chunk_output = torch.matmul(attn_probs, v_chunk)
-            outputs.append(chunk_output)
-
-        output = torch.cat(outputs, dim=2)                     # (batch, nhead, seq, d_k)
+        output = query_chunked_attention(q, k, v, self.chunk_size, key_padding_mask)
         output = output.permute(2, 0, 1, 3).reshape(-1, batch_size, self.nhead * self.d_k)
-        output = self.out_proj(output)                         # (seq, batch, d_model)
-        return output, None  
+        return self.out_proj(output), None
+
 
 class ImprovedTransformerLayer(nn.Module):
     def __init__(self, d_model, nhead, dropout=0.1):
@@ -271,9 +280,9 @@ class GEARS_Model(nn.Module):
         gene_emb = self.gene_dense(gene_emb)
         gene_emb = gene_emb.view(num_graphs, self.num_genes, -1)
 
-        gene_interaction = torch.matmul(gene_emb, gene_emb.transpose(-2, -1)) / (self.hidden_size ** 0.5)
-        gene_interaction = F.softmax(gene_interaction, dim=-1)
-        gene_context = torch.matmul(gene_interaction, gene_emb)
+        # Single-head GGI uses the same exact softmax over all genes (Methods 4.3).
+        genes = gene_emb.unsqueeze(1)
+        gene_context = query_chunked_attention(genes, genes, genes).squeeze(1)
         gene_context = self.gene_interaction_layer(gene_context) 
         gene_emb = gene_emb + gene_context
 

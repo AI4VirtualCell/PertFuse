@@ -336,279 +336,92 @@ def filter_pert_in_go(condition, pert_names):
         else:
             return False
         
-def uncertainty_loss_fct(pred, logvar, y, perts, reg = 0.1, ctrl = None,
-                         direction_lambda = 1e-3, dict_filter = None):
-    """
-    Uncertainty loss function
-
-    Args:
-        pred (torch.tensor): predicted values
-        logvar (torch.tensor): log variance
-        y (torch.tensor): true values
-        perts (list): list of perturbations
-        reg (float): regularization parameter
-        ctrl (str): control perturbation
-        direction_lambda (float): direction loss weight hyperparameter
-        dict_filter (dict): dictionary of perturbations to conditions
-
-    """
-    gamma = 2                     
-    perts = np.array(perts)
-    losses = torch.tensor(0.0, requires_grad=True).to(pred.device)
-    for p in set(perts):
-        if p!= 'ctrl':
-            retain_idx = dict_filter[p]
-            pred_p = pred[np.where(perts==p)[0]][:, retain_idx]
-            y_p = y[np.where(perts==p)[0]][:, retain_idx]
-            logvar_p = logvar[np.where(perts==p)[0]][:, retain_idx]
-        else:
-            pred_p = pred[np.where(perts==p)[0]]
-            y_p = y[np.where(perts==p)[0]]
-            logvar_p = logvar[np.where(perts==p)[0]]
-                         
-        # uncertainty based loss
-        losses += torch.sum((pred_p - y_p)**(2 + gamma) + reg * torch.exp(
-            -logvar_p)  * (pred_p - y_p)**(2 + gamma))/pred_p.shape[0]/pred_p.shape[1]
-                         
-        # direction loss                 
-        if p!= 'ctrl':
-            losses += torch.sum(direction_lambda *
-                                (torch.sign(y_p - ctrl[retain_idx]) -
-                                 torch.sign(pred_p - ctrl[retain_idx]))**2)/\
-                                 pred_p.shape[0]/pred_p.shape[1]
-        else:
-            losses += torch.sum(direction_lambda *
-                                (torch.sign(y_p - ctrl) -
-                                 torch.sign(pred_p - ctrl))**2)/\
-                                 pred_p.shape[0]/pred_p.shape[1]
-            
-    return losses/(len(set(perts)))
+def direction_loss(pred, target, ctrl, eps=1e-8):
+    """Note S14. Penalize the magnitude of predictions on the wrong side of control."""
+    delta = target - ctrl
+    # Evaluate the ratio in at least FP32 so eps survives half-precision zero deltas.
+    if delta.dtype in (torch.float16, torch.bfloat16):
+        delta = delta.float()
+    return (torch.relu(-(pred - ctrl) * delta) / (delta.abs() + eps)).mean()
 
 
-
-# def loss_fct(pred, y, perts, ctrl = None, direction_lambda = 1e-3, dict_filter = None):
-#     """
-#     Main MSE Loss function, includes direction loss
-
-#     Args:
-#         pred (torch.tensor): predicted values
-#         y (torch.tensor): true values
-#         perts (list): list of perturbations
-#         ctrl (str): control perturbation
-#         direction_lambda (float): direction loss weight hyperparameter
-#         dict_filter (dict): dictionary of perturbations to conditions
-
-#     """
-#     gamma = 2
-#     mse_p = torch.nn.MSELoss()
-#     perts = np.array(perts)
-#     losses = torch.tensor(0.0, requires_grad=True).to(pred.device)
-
-#     for p in set(perts):
-#         pert_idx = np.where(perts == p)[0]
-        
-#         # during training, we remove the all zero genes into calculation of loss.
-#         # this gives a cleaner direction loss. empirically, the performance stays the same.
-#         if p!= 'ctrl':
-#             retain_idx = dict_filter[p]
-#             pred_p = pred[pert_idx][:, retain_idx]
-#             y_p = y[pert_idx][:, retain_idx]
-#         else:
-#             pred_p = pred[pert_idx]
-#             y_p = y[pert_idx]
-#         losses = losses + torch.sum((pred_p - y_p)**(2 + gamma))/pred_p.shape[0]/pred_p.shape[1]
-                         
-#         ## direction loss
-#         if (p!= 'ctrl'):
-#             losses = losses + torch.sum(direction_lambda *
-#                                 (torch.sign(y_p - ctrl[retain_idx]) -
-#                                  torch.sign(pred_p - ctrl[retain_idx]))**2)/\
-#                                  pred_p.shape[0]/pred_p.shape[1]
-#         else:
-#             losses = losses + torch.sum(direction_lambda * (torch.sign(y_p - ctrl) -
-#                                                 torch.sign(pred_p - ctrl))**2)/\
-#                                                 pred_p.shape[0]/pred_p.shape[1]
-#     return losses/(len(set(perts)))
+def uncertainty_loss_fct(pred, logvar, y, perts, reg=0.1, ctrl=None,
+                         direction_lambda=0.1, dict_filter=None):
+    """Optional uncertainty objective with the same control-relative direction term."""
+    perts = np.asarray(perts)
+    losses = []
+    for p in np.unique(perts):
+        rows = np.where(perts == p)[0]
+        cols = dict_filter[p] if p != 'ctrl' and dict_filter is not None else slice(None)
+        pred_p, y_p, logvar_p = (x[rows][:, cols] for x in (pred, y, logvar))
+        loss = ((1 + reg * torch.exp(-logvar_p)) * (pred_p - y_p)**4).mean()
+        if direction_lambda:
+            loss = loss + direction_lambda * direction_loss(pred_p, y_p, ctrl[cols])
+        losses.append(loss)
+    return torch.stack(losses).mean()
 
 
-# Focal MSE Loss
+def loss_fct(pred, y, perts, ctrl=None, direction_lambda=0.1, dict_filter=None,
+             l1_lambda=1e-5, cosine_lambda=0.1, focal_gamma=2, class_weights_indices=None,
+             model_params=None):
+    """Use the same objective with and without component logging."""
+    return loss_fct_with_tracking(
+        pred, y, perts, ctrl, direction_lambda, dict_filter, l1_lambda,
+        cosine_lambda, focal_gamma, class_weights_indices, model_params
+    )
 
 
-def loss_fct(pred, y, perts, ctrl=None, direction_lambda=1e-3, dict_filter=None, 
-                      l1_lambda=1e-5, cosine_lambda=0.1, focal_gamma=2, class_weights_indices=None,
-                      model_params=None):
-    """
-    Improved Loss function for gene perturbation prediction
-    Args:
-        pred (torch.tensor): predicted values
-        y (torch.tensor): true values
-        perts (list): list of perturbations
-        ctrl (str): control perturbation
-        direction_lambda (float): direction loss weight hyperparameter
-        dict_filter (dict): dictionary of perturbations to conditions
-        l1_lambda (float): L1 regularization weight
-        cosine_lambda (float): cosine similarity loss weight
-        focal_gamma (float): focal loss gamma parameter
-        class_weights (torch.tensor): weights for each class (gene) for weighted MSE
-        model_params (list): list of model parameters for L1 regularization (optional)
-    """
-    perts = np.array(perts)
-    losses = torch.tensor(0.0, requires_grad=True).to(pred.device)
-    
-
-    cos_similarity = torch.nn.CosineSimilarity(dim=1)
-    
-    for p in set(perts):
-        pert_idx = np.where(perts == p)[0]
-        
-        if p != 'ctrl' and dict_filter is not None:
-            retain_idx = dict_filter[p]
-            pred_p = pred[pert_idx][:, retain_idx]
-            y_p = y[pert_idx][:, retain_idx]
-            ctrl_p = ctrl[retain_idx] 
-        else:
-            pred_p = pred[pert_idx]
-            y_p = y[pert_idx]
-            ctrl_p = ctrl
-        
-        # Focal MSE Loss
-        focal_mse = focal_mse_loss(pred_p, y_p, ctrl_p.to(pred_p.device))
-        losses = losses + focal_mse
-        
-        # Weighted MSE Loss (if class weights are provided)
-        if class_weights_indices is not None:
-
-            class_weights = calculate_class_weights(y,
-                                                    important_genes_indices=class_weights_indices,
-                                                    boost_factor=5,
-                                                    base_weight=1.0,
-                                                    normalize=True  # 10
-                                                )
-            if p != 'ctrl' and dict_filter is not None:
-                weighted_mse = torch.mean(class_weights[retain_idx] * (pred_p - y_p)**2)
-            else:
-                weighted_mse = torch.mean(class_weights * (pred_p - y_p)**2)
-            losses = losses + weighted_mse
-        
-        # Direction Loss (improved)
-        if ctrl is not None:
-            if p != 'ctrl' and dict_filter is not None:
-                direction_loss = torch.mean(torch.abs(torch.sign(y_p - ctrl[retain_idx]) - 
-                                                      torch.sign(pred_p - ctrl[retain_idx])))
-            else:
-                direction_loss = torch.mean(torch.abs(torch.sign(y_p - ctrl) - 
-                                                      torch.sign(pred_p - ctrl)))
-            losses = losses + direction_lambda * direction_loss
-        
-        # Cosine Similarity Loss
-        cosine_loss = 1 - cos_similarity(pred_p.view(pred_p.size(0), -1), 
-                                         y_p.view(y_p.size(0), -1)).mean()
-        losses = losses + cosine_lambda * cosine_loss
-    
-    # L1 Regularization (if model parameters are provided)
-    if model_params is not None and l1_lambda > 0:
-        l1_reg = torch.tensor(0., requires_grad=True).to(pred.device)
-        for param in model_params:
-            l1_reg = l1_reg + torch.norm(param, 1)
-        losses = losses + l1_lambda * l1_reg
-    
-    return losses / len(set(perts))
 def focal_mse_loss(pred, target, ctrl, gamma=2):
+    focal_weight = torch.sigmoid((target - ctrl).abs())
+    return ((pred - target).square() * focal_weight**gamma).mean()
 
-    diff_magnitude = torch.abs(target - ctrl)
-    focal_weight = torch.sigmoid(diff_magnitude)  
-    mse = (pred - target)**2
-    return torch.mean(mse * focal_weight**gamma)
 
-def loss_fct_with_tracking(pred, y, perts, ctrl=None, direction_lambda=1e-3, dict_filter=None, 
-                          l1_lambda=1e-5, cosine_lambda=0.1, focal_gamma=2, class_weights_indices=None,
-                          model_params=None, return_components=False):
-    """
-    带组件跟踪的损失函数
-    """
-    perts = np.array(perts)
-    losses = torch.tensor(0.0, requires_grad=True).to(pred.device)
-    
-    # 用于跟踪各组件
-    components = {
-        'focal_mse': torch.tensor(0.0).to(pred.device),
-        'weighted_mse': torch.tensor(0.0).to(pred.device),
-        'direction_loss': torch.tensor(0.0).to(pred.device),
-        'cosine_loss': torch.tensor(0.0).to(pred.device),
-        'l1_reg': torch.tensor(0.0).to(pred.device)
-    }
-    
-    cos_similarity = torch.nn.CosineSimilarity(dim=1)
-    n_perts = len(set(perts))
-    
-    for p in set(perts):
-        pert_idx = np.where(perts == p)[0]
-        
-        if p != 'ctrl' and dict_filter is not None:
-            retain_idx = dict_filter[p]
-            pred_p = pred[pert_idx][:, retain_idx]
-            y_p = y[pert_idx][:, retain_idx]
-            ctrl_p = ctrl[retain_idx] 
-        else:
-            pred_p = pred[pert_idx]
-            y_p = y[pert_idx]
-            ctrl_p = ctrl
-        
-        # Focal MSE Loss
-        focal_mse = focal_mse_loss(pred_p, y_p, ctrl_p.to(pred_p.device))
-        components['focal_mse'] += focal_mse
-        losses = losses + focal_mse
-        
-        # Weighted MSE Loss (if class weights are provided)
-        if class_weights_indices is not None:
-            class_weights = calculate_class_weights(y,
-                                                    important_genes_indices=class_weights_indices,
-                                                    boost_factor=5,
-                                                    base_weight=1.0,
-                                                    normalize=True)
-            if p != 'ctrl' and dict_filter is not None:
-                weighted_mse = torch.mean(class_weights[retain_idx] * (pred_p - y_p)**2)
-            else:
-                weighted_mse = torch.mean(class_weights * (pred_p - y_p)**2)
-            components['weighted_mse'] += weighted_mse
-            losses = losses + weighted_mse
-        
-        # Direction Loss (improved)
-        if ctrl is not None:
-            if p != 'ctrl' and dict_filter is not None:
-                direction_loss = torch.mean(torch.abs(torch.sign(y_p - ctrl[retain_idx]) - 
-                                                      torch.sign(pred_p - ctrl[retain_idx])))
-            else:
-                direction_loss = torch.mean(torch.abs(torch.sign(y_p - ctrl) - 
-                                                      torch.sign(pred_p - ctrl)))
-            components['direction_loss'] += direction_lambda * direction_loss
-            losses = losses + direction_lambda * direction_loss
-        
-        # Cosine Similarity Loss
-        cosine_loss = 1 - cos_similarity(pred_p.view(pred_p.size(0), -1), 
-                                         y_p.view(y_p.size(0), -1)).mean()
-        components['cosine_loss'] += cosine_lambda * cosine_loss
-        losses = losses + cosine_lambda * cosine_loss
-    
-    # L1 Regularization (if model parameters are provided)
-    if model_params is not None and l1_lambda > 0:
-        l1_reg = torch.tensor(0., requires_grad=True).to(pred.device)
-        for param in model_params:
-            l1_reg = l1_reg + torch.norm(param, 1)
-        components['l1_reg'] = l1_lambda * l1_reg
-        losses = losses + l1_lambda * l1_reg
-    
-    # 平均化组件 
-    for key in components:
-        components[key] = components[key] / n_perts
-    
-    total_loss = losses / n_perts
-    components['total_loss'] = total_loss
-    
+def loss_fct_with_tracking(pred, y, perts, ctrl=None, direction_lambda=0.1, dict_filter=None,
+                           l1_lambda=1e-5, cosine_lambda=0.1, focal_gamma=2,
+                           class_weights_indices=None, model_params=None, return_components=False):
+    """Average masked data terms over conditions, then add parameter L1 once (Note S14)."""
+    if ctrl is None:
+        raise ValueError("PertFuse requires a control mean for each gene")
+    ctrl = ctrl.to(pred.device)
+    perts = np.asarray(perts)
+    conditions = np.unique(perts)
+    if not len(conditions) or len(perts) != pred.size(0):
+        raise ValueError("Expected one perturbation per cell in a non-empty batch")
+    weights = None
+    if class_weights_indices is not None:
+        weights = calculate_class_weights(y, class_weights_indices, boost_factor=5)
+    components = {name: pred.new_zeros(()) for name in
+                  ('focal_mse', 'weighted_mse', 'direction_loss', 'cosine_loss')}
+    for p in conditions:
+        rows = np.where(perts == p)[0]
+        cols = dict_filter[p] if p != 'ctrl' and dict_filter is not None else slice(None)
+        pred_p, y_p, ctrl_p = pred[rows][:, cols], y[rows][:, cols], ctrl[cols]
+        if not pred_p.size(1):
+            raise ValueError(f"Empty gene mask for {p}")
+        components['focal_mse'] += focal_mse_loss(pred_p, y_p, ctrl_p, focal_gamma)
+        if weights is not None:
+            components['weighted_mse'] += (weights[cols] * (pred_p - y_p).square()).mean()
+        if direction_lambda:
+            components['direction_loss'] += direction_lambda * direction_loss(pred_p, y_p, ctrl_p)
+        if cosine_lambda:
+            dx, dy = pred_p - ctrl_p, y_p - ctrl_p
+            denom = dx.norm(dim=1) * dy.norm(dim=1)
+            if denom.dtype in (torch.float16, torch.bfloat16):
+                denom = denom.float()
+            similarity = (dx * dy).sum(dim=1) / (denom + 1e-8)
+            components['cosine_loss'] += cosine_lambda * (1 - similarity.mean())
+
+    components = {k: value / len(conditions) for k, value in components.items()}
+    components['l1_reg'] = pred.new_zeros(())
+    if model_params is not None and l1_lambda:
+        components['l1_reg'] += l1_lambda * sum(
+            param.abs().sum() for param in model_params if param.requires_grad
+        )
+    total = sum(components.values())
     if return_components:
-        return total_loss, components
-    else:
-        return total_loss
+        return total, dict(components, total_loss=total)
+    return total
+
 
 def calculate_class_weights(y, 
                            important_genes_indices,

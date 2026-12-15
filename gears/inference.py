@@ -60,11 +60,52 @@ def evaluate(loader, model, uncertainty, device):
     return results
 
 
-def compute_metrics(results):
-    """
-    Given results from a model run and the ground truth, compute metrics
+def pearson_delta(pred, truth, ctrl, gene_indices=None):
+    """Signed across-gene PCC of two condition means relative to one control mean."""
+    pred, truth, ctrl = (np.asarray(x, dtype=np.float64) for x in (pred, truth, ctrl))
+    if pred.ndim != 1 or pred.shape != truth.shape or pred.shape != ctrl.shape:
+        raise ValueError("Expected three aligned, one-dimensional mean profiles")
+    if gene_indices is not None:
+        idx = np.asarray(gene_indices)
+        if (idx.ndim != 1 or idx.dtype.kind not in "iu" or np.any(idx < 0)
+                or np.any(idx >= pred.size) or np.unique(idx).size != idx.size):
+            raise ValueError("Expected distinct, in-range gene indices")
+        pred, truth, ctrl = pred[idx], truth[idx], ctrl[idx]
+    x, y = pred - ctrl, truth - ctrl
+    if (x.size < 2 or not np.isfinite(x).all() or not np.isfinite(y).all()
+            or np.ptp(x) == 0 or np.ptp(y) == 0):
+        return np.nan
+    return float(pearsonr(x, y)[0])
 
+
+def ranked_de_indices(adata):
+    """Map each perturbation's first 100 ranked gene IDs to expression columns."""
+    ranks = adata.uns['rank_genes_groups_cov_all']
+    conditions = adata.obs[['condition', 'condition_name']].drop_duplicates()
+    if conditions['condition'].duplicated().any():
+        raise ValueError("Expected one DE ranking per condition")
+    indices = {}
+    for pert, name in conditions.itertuples(index=False, name=None):
+        if pert != 'ctrl':
+            indices[pert] = adata.var_names.get_indexer(ranks[name][:100])
+    return indices
+
+
+def compute_metrics(results, ctrl=None, de_indices=None):
+    """Compute raw metrics and, given a control mean, signed PCC-delta (Note S3).
+
+    de_indices maps conditions to gene positions in DE rank order. A short
+    panel or an undefined correlation yields NaN. The macro average gives
+    each defined non-control condition equal weight and reports its count.
     """
+    delta_panels = {}
+    if ctrl is not None:
+        delta_panels['pearson_delta'] = None
+        if de_indices is not None:
+            delta_panels.update(pearson_delta_de=20, pearson_delta_top100_de=100)
+    elif de_indices is not None:
+        raise ValueError("PCC-delta requires the control mean")
+
     metrics = {}
     metrics_pert = {}
 
@@ -81,14 +122,24 @@ def compute_metrics(results):
 
         metrics_pert[pert] = {}
         p_idx = np.where(results['pert_cat'] == pert)[0]
-            
+        pred_mean = results['pred'][p_idx].mean(0)
+        truth_mean = results['truth'][p_idx].mean(0)
+
+        if delta_panels and pert != 'ctrl':
+            for key, size in delta_panels.items():
+                idx = None if size is None else de_indices[pert][:size]
+                metrics_pert[pert][key] = (
+                    np.nan if size is not None and len(idx) < size else
+                    pearson_delta(pred_mean, truth_mean, ctrl, idx)
+                )
+
         for m, fct in metric2fct.items():
             if m == 'pearson':
-                val = fct(results['pred'][p_idx].mean(0), results['truth'][p_idx].mean(0))[0]
+                val = fct(pred_mean, truth_mean)[0]
                 if np.isnan(val):
                     val = 0
             else:
-                val = fct(results['pred'][p_idx].mean(0), results['truth'][p_idx].mean(0))
+                val = fct(pred_mean, truth_mean)
 
             metrics_pert[pert][m] = val
             metrics[m].append(metrics_pert[pert][m])
@@ -116,6 +167,14 @@ def compute_metrics(results):
         metrics[m] = np.mean(metrics[m])
         metrics[m + '_de'] = np.mean(metrics[m + '_de'])
     
+    if delta_panels:
+        conditions = [v for p, v in metrics_pert.items() if p != 'ctrl']
+        metrics['n_conditions'] = len(conditions)
+        for key in delta_panels:
+            defined = [v[key] for v in conditions if np.isfinite(v[key])]
+            metrics[key] = np.mean(defined) if defined else np.nan
+            metrics[key + '_n_defined'] = len(defined)
+
     return metrics, metrics_pert
 
 

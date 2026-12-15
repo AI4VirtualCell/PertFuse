@@ -340,12 +340,13 @@ class PertData:
             split_path = split_path[:-4] + '_' + test_perts_str + '.pkl'
         
         if os.path.exists(split_path):
-            print('here1')
             print_sys("Local copy of split is detected. Loading...")
-            set2conditions = pickle.load(open(split_path, "rb"))
+            with open(split_path, "rb") as f:
+                set2conditions = pickle.load(f)
             if split == 'simulation':
                 subgroup_path = split_path[:-4] + '_subgroup.pkl'
-                subgroup = pickle.load(open(subgroup_path, "rb"))
+                with open(subgroup_path, "rb") as f:
+                    subgroup = pickle.load(f)
                 self.subgroup = subgroup
         else:
             print_sys("Creating new splits....")
@@ -365,7 +366,8 @@ class PertData:
                                                 only_test_set_perts = only_test_set_perts
                                                 )
                     subgroup_path = split_path[:-4] + '_subgroup.pkl'
-                    pickle.dump(subgroup, open(subgroup_path, "wb"))
+                    with open(subgroup_path, "wb") as f:
+                        pickle.dump(subgroup, f)
                     self.subgroup = subgroup
 
                 else:  # 'simulation_single'
@@ -424,10 +426,13 @@ class PertData:
                 adata = self.adata
                 adata.obs['split'] = 'test'
                  
-            set2conditions = dict(adata.obs.groupby('split').agg({'condition':
-                                                        lambda x: x}).condition)
-            set2conditions = {i: j.unique().tolist() for i,j in set2conditions.items()} 
-            pickle.dump(set2conditions, open(split_path, "wb"))
+            # Returning a Series from agg() fails with recent pandas versions.
+            set2conditions = {
+                name: group['condition'].unique().tolist()
+                for name, group in adata.obs.groupby('split', observed=True)
+            }
+            with open(split_path, "wb") as f:
+                pickle.dump(set2conditions, f)
             print_sys("Saving new splits at " + split_path)
             
         self.set2conditions = set2conditions

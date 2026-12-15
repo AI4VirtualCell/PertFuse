@@ -10,10 +10,10 @@ from torch.optim.lr_scheduler import StepLR, OneCycleLR
 import torch.distributed as dist
 from torch.nn.parallel import DataParallel
 
+from .gi import classify_gi
 from .scmodel import GEARS_Model
 from .loss_tracker import LossTracker
-from .inference import evaluate, compute_metrics, deeper_analysis, \
-                  non_dropout_analysis
+from .inference import evaluate, compute_metrics, ranked_de_indices, non_dropout_analysis
 from .scutils import loss_fct_with_tracking, uncertainty_loss_fct, parse_any_pert, \
                   get_similarity_network, print_sys, GeneSimNetwork, \
                   create_cell_graph_dataset_for_prediction, get_mean_control, \
@@ -133,7 +133,7 @@ class scGEARS:
                 'coexpress_threshold': 'pearson correlation threshold when constructing coexpression graph, default 0.4',
                 'uncertainty': 'whether or not to turn on uncertainty mode, default False',
                 'uncertainty_reg': 'regularization term to balance uncertainty loss and prediction loss, default 1',
-                'direction_lambda': 'regularization term to balance direction loss and prediction loss, default 1'
+                'direction_lambda': 'direction loss coefficient, default 0.1'
                }
     
     def model_initialize(self, hidden_size = 64,
@@ -176,7 +176,7 @@ class scGEARS:
         uncertainty_reg: float
             regularization term to balance uncertainty loss and prediction loss, default 1
         direction_lambda: float
-            regularization term to balance direction loss and prediction loss, default 1
+            direction loss coefficient, default 0.1
         G_go: scipy.sparse.csr_matrix
             GO graph, default None
         G_go_weight: scipy.sparse.csr_matrix
@@ -807,61 +807,26 @@ class scGEARS:
             'truth': truth_df
         }
         
-    def GI_predict(self, combo, GI_genes_file='./genes_with_hi_mean.npy'):
+    def GI_predict(self, combo, GI_genes_file='./genes_with_hi_mean.npy', *, protocol=None):
+        """Predict continuous GI scores for a pair, optionally with subtype flags.
+
+        Use GI_genes_file=None for all genes. Pass protocol='gears' or
+        'manuscript' to classify the scores with an explicit epistasis rule.
         """
-        Predict the GI scores following perturbation of a given gene combination
-
-        Parameters
-        ----------
-        combo: list
-            list of genes to be perturbed
-        GI_genes_file: str
-            path to the file containing genes with high mean expression
-
-        Returns
-        -------
-        GI scores for the given combinatorial perturbation based on GEARS
-        predictions
-
-        """
-
-        ## if uncertainty mode is on, also return uncertainty score.
-        try:
-            # If prediction is already saved, then skip inference
-            pred = {}
-            # pred[combo[0]] = self.saved_pred[combo[0]]
-            # pred[combo[1]] = self.saved_pred[combo[1]]
-            # pred['+'.join(combo)] = self.saved_pred['+'.join(combo)]
-            pred[combo[0]] = self.saved_pred[f'{combo[0]}+ctrl']
-            pred[combo[1]] = self.saved_pred[f'{combo[1]}+ctrl']
-            pred['+'.join(combo)] = self.saved_pred['+'.join(combo)]
-        except:
-            if self.config['uncertainty']:
-                # pred = self.predict([[combo[0]], [combo[1]], combo])[0]
-                pred = self.predict([f'{combo[0]}+ctrl', f'{combo[1]}+ctrl', f'{combo[0]}+{combo[1]}'])[0]
-            else:
-                # pred = self.predict([combo[0], combo[1], combo])
-                pred = self.predict([f'{combo[0]}+ctrl', f'{combo[1]}+ctrl', f'{combo[0]}+{combo[1]}'])
-
-        mean_control = get_mean_control(self.adata).values  
-        # print(mean_control.shape)
-        pred = {p:pred[p]-mean_control for p in pred} 
-        # print(pred.keys())
-        # print(pred['AHR+ctrl'])
-        if GI_genes_file is not None:
-            # If focussing on a specific subset of genes for calculating metrics
-            GI_genes_idx = get_GI_genes_idx(self.adata, GI_genes_file)       
-        else:
-            GI_genes_idx = np.arange(len(self.adata.var.gene_name.values))
-        # print(len(GI_genes_idx),GI_genes_idx)
-        # pred = {p:pred[p][GI_genes_idx] for p in pred}
-        pred = {p: pred[p][GI_genes_idx] 
-                for p in pred 
-                if "all" not in p.lower()}
-        # print(pred.keys())
-        # print(pred.values())
-        
-        return get_GI_params(pred, combo)
+        conditions = [f'{combo[0]}+ctrl', f'{combo[1]}+ctrl', '+'.join(combo)]
+        predictions = self.predict(conditions)
+        if self.config['uncertainty']:
+            predictions = predictions[0]
+        ctrl = get_mean_control(self.adata).values
+        idx = get_GI_genes_idx(self.adata, GI_genes_file) if GI_genes_file is not None else slice(None)
+        # predict() stores means under A_ctrl, B_ctrl, A_B (and cell matrices under all_*).
+        # get_GI_params expects the original A+ctrl, B+ctrl, A+B labels.
+        pred = {p: (predictions[p.replace('+', '_')] - ctrl)[idx] for p in conditions}
+        scores = get_GI_params(pred, combo)
+        if protocol is not None:
+            scores['subtypes'] = classify_gi(scores, protocol=protocol)
+            scores['protocol'] = protocol
+        return scores
 
 
 
@@ -1347,6 +1312,8 @@ class scGEARS:
         else:
             gene_indices = None
 
+        ctrl_mean = self.ctrl_expression.detach().cpu().numpy()
+        de_indices = ranked_de_indices(self.adata)
         print_sys('Start Training...')
 
         for epoch in range(epochs):
@@ -1394,8 +1361,10 @@ class scGEARS:
                                  self.config['uncertainty'], self.device)
             val_res = evaluate(val_loader, self.model,
                                  self.config['uncertainty'], self.device)
-            train_metrics, _ = compute_metrics(train_res)
-            val_metrics, _ = compute_metrics(val_res)
+            train_metrics, _ = compute_metrics(train_res, ctrl_mean, de_indices)
+            val_metrics, _ = compute_metrics(val_res, ctrl_mean, de_indices)
+            print_sys("Train Top 100 DE PCC-delta: {:.4f}  Validation: {:.4f}".format(
+                train_metrics['pearson_delta_top100_de'], val_metrics['pearson_delta_top100_de']))
 
             # Print epoch performance
             log = "Epoch {}: Train Overall MSE: {:.4f} " \
@@ -1410,6 +1379,10 @@ class scGEARS:
                              val_metrics['mse_de']))
             
             if self.wandb:
+                self.wandb.log({'train_' + k: train_metrics[k] for k in train_metrics
+                                if k.startswith('pearson_delta') or k == 'n_conditions'})
+                self.wandb.log({'val_' + k: val_metrics[k] for k in val_metrics
+                                if k.startswith('pearson_delta') or k == 'n_conditions'})
                 metrics = ['mse', 'pearson']
                 for m in metrics:
                     self.wandb.log({'train_' + m: train_metrics[m],
@@ -1437,7 +1410,14 @@ class scGEARS:
         print_sys("Start Testing...")
         test_res = evaluate(test_loader, self.best_model,
                             self.config['uncertainty'], self.device)
-        test_metrics, test_pert_res = compute_metrics(test_res)    
+        test_metrics, test_pert_res = compute_metrics(test_res, ctrl_mean, de_indices)
+        # Retain signed scores for separate single and combinatorial summaries.
+        panel = pd.DataFrame.from_dict(test_pert_res, orient='index')
+        panel = panel.filter(regex='^pearson_delta').drop(index='ctrl', errors='ignore')
+        panel.insert(0, 'task', ['single' if 'ctrl' in p.split('+') else 'combo'
+                                for p in panel.index])
+        panel.to_csv(os.path.join(self.loss_log_dir, 'test_pcc_delta.csv'),
+                     index_label='condition', na_rep='NaN')
         log = "Best performing model: Test Top 20 DE MSE: {:.4f}"
         print_sys(log.format(test_metrics['mse_de']))
         print("test_metrics is :", test_metrics)
@@ -1450,17 +1430,14 @@ class scGEARS:
                            'test_de_'+m: test_metrics[m + '_de']                     
                           })
                 
-        out = deeper_analysis(self.adata, test_res)
         out_non_dropout = non_dropout_analysis(self.adata, test_res)
-        
-        metrics = ['pearson_delta']
         metrics_non_dropout = ['frac_opposite_direction_top20_non_dropout',
                                'frac_sigma_below_1_non_dropout',
                                'mse_top20_de_non_dropout']
         
         if self.wandb:
-            for m in metrics:
-                self.wandb.log({'test_' + m: np.mean([j[m] for i,j in out.items() if m in j])})
+            self.wandb.log({'test_' + k: test_metrics[k] for k in test_metrics
+                            if k.startswith('pearson_delta') or k == 'n_conditions'})
 
             for m in metrics_non_dropout:
                 self.wandb.log({'test_' + m: np.mean([j[m] for i,j in out_non_dropout.items() if m in j])})        
@@ -1481,7 +1458,10 @@ class scGEARS:
 
             for name, result in subgroup_analysis.items():
                 for m in result.keys():
-                    subgroup_analysis[name][m] = np.mean(subgroup_analysis[name][m])
+                    values = subgroup_analysis[name][m]
+                    if m.startswith('pearson_delta'):
+                        values = [v for v in values if np.isfinite(v)]
+                    subgroup_analysis[name][m] = np.mean(values) if values else np.nan
                     if self.wandb:
                         self.wandb.log({'test_' + name + '_' + m: subgroup_analysis[name][m]})
 
@@ -1491,17 +1471,11 @@ class scGEARS:
             subgroup_analysis = {}
             for name in subgroup['test_subgroup'].keys():
                 subgroup_analysis[name] = {}
-                for m in metrics:
-                    subgroup_analysis[name][m] = []
-
                 for m in metrics_non_dropout:
                     subgroup_analysis[name][m] = []
 
             for name, pert_list in subgroup['test_subgroup'].items():
                 for pert in pert_list:
-                    for m in metrics:
-                        subgroup_analysis[name][m].append(out[pert][m])
-
                     for m in metrics_non_dropout:
                         subgroup_analysis[name][m].append(out_non_dropout[pert][m])
 
