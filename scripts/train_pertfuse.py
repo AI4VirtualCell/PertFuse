@@ -1,12 +1,10 @@
-"""Train PertFuse or export and check the simulation split before training."""
+"""Train PertFuse or check its scPerturBench simulation split (training-gene fraction 0.8)."""
 import argparse
 import hashlib
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-
-SPLIT_FRACTIONS = {"manuscript": 0.75, "scperturbench": 0.8}
 
 
 def _digest(values):
@@ -74,8 +72,6 @@ def main():
     parser.add_argument("--go", help="GO graph CSV")
     parser.add_argument("--output", required=True, help="New output directory")
     parser.add_argument("--split-seed", type=int, default=1)
-    parser.add_argument("--split-protocol", choices=SPLIT_FRACTIONS, default="manuscript",
-                        help="manuscript uses 0.75, scperturbench uses 0.8")
     parser.add_argument("--split-only", action="store_true", help="Export manifest and exit")
     parser.add_argument("--reference-manifest", help="Fail before training if membership differs")
     parser.add_argument("--device", default="cuda:0")
@@ -90,12 +86,12 @@ def main():
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from gears import PertData, scGEARS
+    from gears.data_utils import TRAIN_GENE_SET_SIZE
 
-    fraction = SPLIT_FRACTIONS[args.split_protocol]
-    print(f"Simulation protocol {args.split_protocol}, train gene fraction {fraction}, seed {args.split_seed}")
+    print(f"Simulation split, train gene fraction {TRAIN_GENE_SET_SIZE}, seed {args.split_seed}")
     data = PertData(args.data_dir)
     data.load(data_name=args.dataset)
-    data.prepare_split(split="simulation", seed=args.split_seed, train_gene_set_size=fraction)
+    data.prepare_split(split="simulation", seed=args.split_seed, train_gene_set_size=TRAIN_GENE_SET_SIZE)
     manifest = split_manifest(data)
     if args.reference_manifest:
         check_reference(manifest, json.loads(Path(args.reference_manifest).read_text()))
@@ -103,7 +99,7 @@ def main():
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     (output / "split_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    config = dict(vars(args), hidden_size=64, train_gene_set_size=fraction,
+    config = dict(vars(args), hidden_size=64, train_gene_set_size=data.train_gene_set_size,
                   direction_loss="relu_opposite_delta", weight_decay=1e-5,
                   attention="query_only_full_kv", chunk_size=256, pcc_delta="signed",
                   scheduler="OneCycleLR max_lr=0.01, step once per epoch",
